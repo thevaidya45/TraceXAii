@@ -1,7 +1,7 @@
 node_modules/
 .env
 .env.*
-!.env.example
+.env.example
 *.log
 logs/
 .DS_Store
@@ -9,3 +9,5 @@ uploads/
 tmp/
 ai/.venv/
 ai/models/*.pt
+AI_MEMORY.md
+PROJECT_CONTEXT.md

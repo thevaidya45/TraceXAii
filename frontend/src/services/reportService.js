@@ -23,6 +23,10 @@ export function getMyReports(params) {
   return api.get('/reports', { params });
 }
 
+export function getCommunityReports() {
+  return api.get('/reports/community');
+}
+
 export function getMyReport(id) {
   return api.get(`/reports/${id}`);
 }

@@ -6,6 +6,7 @@ const { reportCreateLimiter } = require('../middleware/rateLimiters');
 const {
   createReport,
   listMyReports,
+  listCommunityReports,
   getMyReport,
   updateMyReport,
   updateMyReportStatus,
@@ -25,6 +26,7 @@ router.post(
   createReport
 );
 router.get('/', authorizeRoles('student', 'employee'), listMyReports);
+router.get('/community', authorizeRoles('student', 'employee'), listCommunityReports);
 router.get('/:id/image', authorizeRoles('student', 'employee', 'admin'), getReportImage);
 router.get('/:id', authorizeRoles('student', 'employee'), getMyReport);
 router.patch(

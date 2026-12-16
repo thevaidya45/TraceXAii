@@ -492,12 +492,13 @@ async function run() {
   // ---------------------------------------------------------- evidence frames
   const evidence = recording.evidence;
   assert(evidence.status === 'COMPLETED', `evidence extraction completed (${evidence.status})`);
-  assert(evidence.frames.length === 5, `five evidence frames were extracted (${evidence.frames.length})`);
+  assert(evidence.frames.length === 6, `six evidence frames were extracted (${evidence.frames.length})`);
   assert(evidence.message === null && evidence.error === null, 'no failure message on success');
 
   const lastSeenFrame = evidence.byType.LAST_SEEN;
   const disappearanceFrame = evidence.byType.DISAPPEARANCE;
   const postFrame = evidence.byType.POST_DISAPPEARANCE;
+  const beforePerson = evidence.byType.PERSON_BEFORE_DISAPPEARANCE;
   const personFrames = evidence.byType.PERSON_FIRST_APPEARANCE;
 
   assert(
@@ -513,6 +514,14 @@ async function run() {
   assert(
     postFrame && postFrame.timestamp.seconds === 45 && postFrame.trackingId === 'P-002',
     'the post-disappearance frame uses the first track detected afterwards'
+  );
+  assert(
+    beforePerson &&
+      beforePerson.trackingId === 'P-001' &&
+      beforePerson.timestamp.seconds === 20 &&
+      beforePerson.eventLabel === 'Person Before Disappearance' &&
+      beforePerson.description.includes('before the estimated disappearance'),
+    `the person still seen latest before the disappearance has a frame (${beforePerson && beforePerson.trackingId})`
   );
   assert(
     personFrames.length === 2 &&
@@ -924,7 +933,7 @@ async function run() {
   const partialReview = await review(caseA);
   const partialEvidence = partialReview.body.recordings[0].evidence;
   assert(
-    partialEvidence.status === 'COMPLETED' && partialEvidence.frames.length === 4,
+    partialEvidence.status === 'COMPLETED' && partialEvidence.frames.length === 5,
     `an unreadable frame is skipped instead of faked (${partialEvidence.frames.length})`
   );
   assert(
@@ -1016,6 +1025,91 @@ async function run() {
   assert(
     emptyReview.body.recordings.length === 0 && emptyReview.body.summary.recordingCount === 0,
     'a case with no recording reports nothing to analyse'
+  );
+
+  // The file can end on the disappearance. The comparison then uses the last
+  // frame already extracted, and person gaps follow the printed clocks.
+  const reviewService = require('../services/investigationReviewService');
+  const endedAnalysis = {
+    processingStatus: 'COMPLETED',
+    videoDurationSeconds: 39.775,
+    itemFirstSeenSeconds: 24.94,
+    itemLastSeenSeconds: 29.66,
+    disappearanceSeconds: 39.78,
+    disappearanceCertainty: 'moderate',
+    missingDurationSeconds: 10.11,
+    observedAbsenceSeconds: 10.11,
+    itemDetectionSupported: true,
+    itemDetectionNote: null,
+    itemTracking: [{ trackingId: 'I-001', firstSeenSeconds: 24.94, lastSeenSeconds: 29.66, framesTracked: 8, bestConfidence: 0.4 }],
+    anonymousPersonTracking: [
+      { trackingId: 'P-001', firstSeenSeconds: 0, lastSeenSeconds: 2.02, framesTracked: 4, bestConfidence: 0.8 },
+      { trackingId: 'P-012', firstSeenSeconds: 32.36, lastSeenSeconds: 34.72, framesTracked: 15, bestConfidence: 0.906 },
+      { trackingId: 'P-014', firstSeenSeconds: 39.61, lastSeenSeconds: 39.61, framesTracked: 1, bestConfidence: 0.63 }
+    ],
+    videoClock: {
+      reliable: true,
+      anchorClock: '16:53:07',
+      anchorVideoSeconds: 17.899,
+      events: [
+        { videoSeconds: 0, clock: '16:52:49', date: '2015-03-30' },
+        { videoSeconds: 2.02, clock: '16:52:51', date: '2015-03-30' },
+        { videoSeconds: 29.66, clock: '16:53:19', date: '2015-03-30' },
+        { videoSeconds: 39.78, clock: '16:53:28', date: '2015-03-30' }
+      ]
+    }
+  };
+  const endedTargets = evidenceService.evidenceTargets(endedAnalysis);
+  assert(
+    endedTargets.some((row) => row.evidenceType === 'DISAPPEARANCE')
+      && !endedTargets.some((row) => row.evidenceType === 'POST_DISAPPEARANCE'),
+    'a disappearance at the end of the file does not invent a later frame'
+  );
+  const endedBeforePerson = endedTargets.find((row) => row.evidenceType === 'PERSON_BEFORE_DISAPPEARANCE');
+  assert(
+    endedBeforePerson &&
+      endedBeforePerson.trackingId === 'P-012' &&
+      endedBeforePerson.timestampSeconds === 34.72,
+    `the longer track after the item was last seen is kept (${endedBeforePerson && endedBeforePerson.trackingId})`
+  );
+  const endedTime = analysisService.clockBase(endedAnalysis, null);
+  const endedItem = reviewService.buildItemAnalysis(endedAnalysis, endedTime);
+  const endedEvidence = {
+    byType: {
+      LAST_SEEN: { id: 'last', evidenceType: 'LAST_SEEN', basis: 'ITEM_DETECTION', timestamp: { clockTime: '16:53:19' } },
+      DISAPPEARANCE: { id: 'end', evidenceType: 'DISAPPEARANCE', basis: 'DISAPPEARANCE_ESTIMATE', timestamp: { clockTime: '16:53:28', label: '16:53:28' } },
+      POST_DISAPPEARANCE: null,
+      PERSON_FIRST_APPEARANCE: []
+    }
+  };
+  const endedCompare = reviewService.buildBeforeAfter(endedEvidence, endedItem, endedAnalysis);
+  assert(
+    endedCompare
+      && endedCompare.after
+      && endedCompare.after.id === 'end'
+      && endedCompare.afterLabel === 'End of recording'
+      && endedCompare.missingMessage === null
+      && endedCompare.note.includes('ends here'),
+    `the last frame stands in when the recording ends (${endedCompare && endedCompare.afterLabel})`
+  );
+  const endedPeople = reviewService.buildPersonAnalysis(endedAnalysis, endedTime);
+  assert(
+    endedPeople.tracks[0].relationLabel === 'First detected 39 seconds before the estimated disappearance',
+    `person timing follows the printed clocks (${endedPeople.tracks[0].relationLabel})`
+  );
+  assert(
+    endedPeople.tracks[0].trackingDurationLabel === '2 seconds',
+    `tracking duration follows the printed clocks (${endedPeople.tracks[0].trackingDurationLabel})`
+  );
+  assert(
+    endedPeople.tracks.find((row) => row.trackingId === 'P-014').relationLabel ===
+      'First detected at the same time as the estimated disappearance'
+      && endedPeople.postDisappearanceCount === 0,
+    'a matching clock is not counted as a later detection'
+  );
+  assert(
+    endedPeople.messages[0] === 'The estimated disappearance is the last moment in this recording, so no track is detected after it.',
+    'the empty after-count is explained by the end of the file'
   );
 
   analysisService.runWorker = realRunWorker;

@@ -1,17 +1,3 @@
-"""TraceX AI — Module 5 recorded CCTV analysis worker.
-
-Reads an EXISTING recorded CCTV file from disk (resolved and validated by the
-Node backend), samples frames with OpenCV, detects objects with YOLO and keeps
-consistent anonymous tracking IDs with ByteTrack.
-
-The worker never writes to the database, never copies the video, and never
-performs face recognition or identity matching. It prints nothing useful on
-stdout; the structured result is written to the file given by --out.
-
-Usage:
-    python analyze_cctv.py --config <config.json> --out <result.json>
-"""
-
 import argparse
 import json
 import math
@@ -39,16 +25,7 @@ def load_config(config_path):
     with open(config_path, "r", encoding="utf-8") as handle:
         return json.load(handle)
 
-
-# A lost item has to be visible on its own. A backpack someone is wearing, or a
-# bag mostly overlapping a person, is not the reported object sitting in the scene.
-# A worn backpack often hangs outside the person box, so a small overlap still
-# means the object is on someone. Only a detection that is clearly separate
-# counts as the lost item.
 CARRIED_OVERLAP = 0.05
-# YOLOv8n scores a small phone well below the normal cutoff even when the phone
-# is sitting in view. Only these classes use the lower value. People and larger
-# objects stay at the configured threshold.
 SMALL_OBJECT_CONFIDENCE = {
     "cell phone": 0.18,
 }

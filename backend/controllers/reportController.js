@@ -196,6 +196,34 @@ async function listMyReports(req, res, next) {
   }
 }
 
+async function listCommunityReports(req, res, next) {
+  try {
+    const communityId = userCommunityId(req.user);
+    if (!communityId) {
+      throw new AppError('A community must be assigned before you can view reports.', 400);
+    }
+
+    const reports = await Item.find({
+      communityId,
+      status: 'active'
+    })
+      .select('+imageKey')
+      .populate('communityId', 'name')
+      .populate('reporterId', 'name role')
+      .sort({ createdAt: -1 })
+      .limit(200);
+
+    res.json({
+      reports: reports.map((item) => mapReport(item, {
+        hasImage: Boolean(item.imageKey),
+        viewerId: req.user._id
+      }))
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function getMyReport(req, res, next) {
   try {
     const report = await loadReportOr404(req.params.id);
@@ -326,6 +354,7 @@ async function deleteMyReport(req, res, next) {
 module.exports = {
   createReport,
   listMyReports,
+  listCommunityReports,
   getMyReport,
   updateMyReport,
   updateMyReportStatus,

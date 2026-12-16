@@ -47,6 +47,40 @@ function round(value, decimals = 2) {
 }
 
 /**
+ * The estimate sits on the final moment of the file, so there is no later
+ * frame and no track can be detected after it.
+ */
+function recordingEndsAtEstimate(analysis) {
+  if (!analysis) {
+    return false;
+  }
+  const disappearance = finite(analysis.disappearanceSeconds);
+  const duration = finite(analysis.videoDurationSeconds);
+  if (disappearance === null || duration === null) {
+    return false;
+  }
+  return disappearance >= duration - 0.5;
+}
+
+/**
+ * Prefer the clocks shown in the table. File time is only the fallback when
+ * one of those clocks was not read, because a screen recording does not
+ * advance one file-second per clock-second.
+ */
+function gapSeconds(fromPoint, toPoint, fileFrom, fileTo) {
+  const fromClock = fromPoint && fromPoint.clockTime;
+  const toClock = toPoint && toPoint.clockTime;
+  const fromClocks = analysisService.clockOffsetSeconds(fromClock, toClock);
+  if (fromClocks !== null) {
+    return round(fromClocks);
+  }
+  if (fileFrom === null || fileTo === null) {
+    return null;
+  }
+  return round(fileFrom - fileTo);
+}
+
+/**
  * Item last-seen, estimated disappearance, and missing duration, taken from the
  * stored Module 5 result. Nothing is recalculated and nothing is guessed.
  */
@@ -120,6 +154,8 @@ function buildItemAnalysis(analysis, recordingStartTime) {
 function buildPersonAnalysis(analysis, recordingStartTime) {
   const reference = evidenceService.disappearanceReference(analysis);
   const referenceFrom = evidenceService.referenceFrom(analysis);
+  const endsAtEstimate = referenceFrom === 'DISAPPEARANCE' && recordingEndsAtEstimate(analysis);
+  const referencePoint = timePoint(reference, recordingStartTime);
   // When no disappearance was established the last detection is the reference,
   // and the wording has to say so instead of implying a disappearance.
   const referenceName = referenceFrom === 'DISAPPEARANCE'
@@ -131,13 +167,29 @@ function buildPersonAnalysis(analysis, recordingStartTime) {
     .map((row) => {
       const first = finite(row.firstSeenSeconds);
       const last = finite(row.lastSeenSeconds);
-      const duration = first !== null && last !== null && last >= first ? round(last - first) : null;
-      const afterSeconds = reference !== null && first !== null ? round(first - reference) : null;
-      const afterDisappearance = afterSeconds !== null && afterSeconds >= 0;
+      const firstSeen = timePoint(first, recordingStartTime);
+      const lastSeen = timePoint(last, recordingStartTime);
+      const clockDuration = gapSeconds(lastSeen, firstSeen, null, null);
+      const fileDuration = first !== null && last !== null && last >= first ? round(last - first) : null;
+      const duration = clockDuration !== null && clockDuration >= 0 ? clockDuration : fileDuration;
+      const afterSeconds = gapSeconds(firstSeen, referencePoint, first, reference);
+      // The same printed second is not a later detection. Counting it as
+      // "after" asks for an evidence frame the recording does not have.
+      const afterDisappearance = afterSeconds !== null && afterSeconds > 0;
+      let relationLabel = null;
+      if (afterSeconds !== null) {
+        if (afterSeconds === 0) {
+          relationLabel = `First detected at the same time as ${referenceName}`;
+        } else if (afterDisappearance) {
+          relationLabel = `First detected ${formatDuration(afterSeconds)} after ${referenceName}`;
+        } else {
+          relationLabel = `First detected ${formatDuration(Math.abs(afterSeconds))} before ${referenceName}`;
+        }
+      }
       return {
         trackingId: row.trackingId,
-        firstSeen: timePoint(first, recordingStartTime),
-        lastSeen: timePoint(last, recordingStartTime),
+        firstSeen,
+        lastSeen,
         trackingDurationSeconds: duration,
         trackingDurationLabel: duration === null ? NOT_DETERMINED : formatDuration(duration),
         framesTracked: row.framesTracked,
@@ -145,11 +197,7 @@ function buildPersonAnalysis(analysis, recordingStartTime) {
         afterDisappearance,
         secondsAfterDisappearance: afterDisappearance ? afterSeconds : null,
         // Neutral wording: a time relationship, never a claim of responsibility.
-        relationLabel: afterSeconds === null
-          ? null
-          : afterDisappearance
-            ? `First detected ${formatDuration(afterSeconds) || '0 seconds'} after ${referenceName}`
-            : `First detected ${formatDuration(Math.abs(afterSeconds)) || '0 seconds'} before ${referenceName}`
+        relationLabel
       };
     });
 
@@ -163,15 +211,18 @@ function buildPersonAnalysis(analysis, recordingStartTime) {
     );
   } else if (after.length === 0) {
     messages.push(
-      referenceFrom === 'DISAPPEARANCE'
-        ? 'No post-disappearance person detections were found.'
-        : 'No person detections were found after the item was last detected.'
+      endsAtEstimate
+        ? 'The estimated disappearance is the last moment in this recording, so no track is detected after it.'
+        : referenceFrom === 'DISAPPEARANCE'
+          ? 'No post-disappearance person detections were found.'
+          : 'No person detections were found after the item was last detected.'
     );
   }
 
   return {
     uniqueCount: tracks.length,
     postDisappearanceCount: after.length,
+    endsAtEstimate,
     referenceSeconds: reference,
     referenceFrom,
     reference: timePoint(reference, recordingStartTime),
@@ -368,9 +419,11 @@ function buildRecommendation(itemAnalysis, persons, reviewWindow) {
     );
   } else if (persons.uniqueCount > 0) {
     sentences.push(
-      persons.referenceFrom === 'DISAPPEARANCE'
-        ? 'No post-disappearance person detections were found.'
-        : 'No person detections were found after the item was last detected.'
+      persons.endsAtEstimate
+        ? 'The estimated disappearance is the last moment in this recording, so no track is detected after it.'
+        : persons.referenceFrom === 'DISAPPEARANCE'
+          ? 'No post-disappearance person detections were found.'
+          : 'No person detections were found after the item was last detected.'
     );
   } else {
     sentences.push('No anonymous person tracks were found in this recording.');
@@ -400,6 +453,8 @@ function buildEvidence(analysis, frames, investigationId, recordingStartTime) {
     LAST_SEEN: mapped.find((row) => row.evidenceType === 'LAST_SEEN') || null,
     DISAPPEARANCE: mapped.find((row) => row.evidenceType === 'DISAPPEARANCE') || null,
     POST_DISAPPEARANCE: mapped.find((row) => row.evidenceType === 'POST_DISAPPEARANCE') || null,
+    PERSON_BEFORE_DISAPPEARANCE:
+      mapped.find((row) => row.evidenceType === 'PERSON_BEFORE_DISAPPEARANCE') || null,
     PERSON_FIRST_APPEARANCE: mapped.filter((row) => row.evidenceType === 'PERSON_FIRST_APPEARANCE')
   };
 
@@ -424,20 +479,29 @@ function buildEvidence(analysis, frames, investigationId, recordingStartTime) {
   };
 }
 
-function buildBeforeAfter(evidence, itemAnalysis) {
+function buildBeforeAfter(evidence, itemAnalysis, analysis) {
   const before = evidence.byType.LAST_SEEN;
-  const after = evidence.byType.POST_DISAPPEARANCE;
+  const laterFrame = evidence.byType.POST_DISAPPEARANCE;
+  // When the estimate is the end of the file there is no later frame. The
+  // still already taken at that estimate is the comparison.
+  const endsAtEstimate = !laterFrame && recordingEndsAtEstimate(analysis);
+  const after = laterFrame || (endsAtEstimate ? evidence.byType.DISAPPEARANCE : null);
   if (!before && !after) {
     return null;
   }
   // Without an established disappearance the later frame is only "after the
   // last detection", and it is labelled that way.
   const afterLastSeenOnly = after && after.basis === 'AFTER_LAST_SEEN_OFFSET';
+  const endOfRecording = Boolean(endsAtEstimate && after);
   return {
     before: before || null,
     after: after || null,
     beforeLabel: 'Last seen',
-    afterLabel: afterLastSeenOnly ? 'After last detection' : 'After estimated disappearance',
+    afterLabel: endOfRecording
+      ? 'End of recording'
+      : afterLastSeenOnly
+        ? 'After last detection'
+        : 'After estimated disappearance',
     missingMessage: !before
       ? 'Last-seen frame unavailable.'
       : !after
@@ -445,9 +509,11 @@ function buildBeforeAfter(evidence, itemAnalysis) {
         : null,
     note: !itemAnalysis.detected
       ? 'The reported item was not detected, so the frames only show the scene at these times.'
-      : afterLastSeenOnly
-        ? 'Compare the scene around the last detection. This recording did not confirm a disappearance point.'
-        : 'Compare the scene before and after the estimated disappearance. The comparison does not show what caused it.'
+      : endOfRecording
+        ? 'The item is still absent in the last frame. This recording ends here, so there is no later frame to compare. The comparison does not show what caused the disappearance.'
+        : afterLastSeenOnly
+          ? 'Compare the scene around the last detection. This recording did not confirm a disappearance point.'
+          : 'Compare the scene before and after the estimated disappearance. The comparison does not show what caused it.'
   };
 }
 
@@ -534,7 +600,7 @@ function buildRecordingReview({ investigation, footage, analysis, frames }) {
     clockNote: analysisService.clockNote(timeBase),
     itemAnalysis,
     evidence,
-    beforeAfter: buildBeforeAfter(evidence, itemAnalysis),
+    beforeAfter: buildBeforeAfter(evidence, itemAnalysis, analysis),
     persons,
     timeline,
     reviewWindow,

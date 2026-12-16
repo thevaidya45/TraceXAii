@@ -767,6 +767,28 @@ function parseClockSeconds(value) {
   return null;
 }
 
+/**
+ * Signed gap between two clocks printed on the video, in seconds.
+ * Positive when `fromClock` is later than `toClock`. Returns null when
+ * either clock cannot be read. A gap past 12 hours is treated as wrapping
+ * midnight.
+ */
+function clockOffsetSeconds(fromClock, toClock) {
+  const from = parseClockSeconds(fromClock);
+  const to = parseClockSeconds(toClock);
+  if (from === null || to === null) {
+    return null;
+  }
+  let delta = from - to;
+  if (delta > 12 * 3600) {
+    delta -= 86400;
+  }
+  if (delta < -12 * 3600) {
+    delta += 86400;
+  }
+  return delta;
+}
+
 function formatHms(totalSeconds) {
   const total = ((Math.floor(totalSeconds) % 86400) + 86400) % 86400;
   const pad = (value) => String(value).padStart(2, '0');
@@ -1011,6 +1033,7 @@ const service = {
   formatDuration,
   formatOffset,
   formatClock,
+  clockOffsetSeconds,
   clockBase,
   clockNote,
   readEventClocks,

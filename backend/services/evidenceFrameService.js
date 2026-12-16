@@ -31,12 +31,14 @@ const EVENT_LABELS = {
   LAST_SEEN: 'Item Last Seen',
   DISAPPEARANCE: 'Estimated Item Disappearance',
   POST_DISAPPEARANCE: 'First Post-Disappearance Frame',
+  PERSON_BEFORE_DISAPPEARANCE: 'Person Before Disappearance',
   PERSON_FIRST_APPEARANCE: 'Anonymous Track First Appearance'
 };
 
 // A frame picked by a fixed offset is named after the event it follows, so it
 // never implies a detection or a disappearance that was not established.
 const BASIS_EVENT_LABELS = {
+  BEFORE_DISAPPEARANCE: 'Person Before Disappearance',
   AFTER_DISAPPEARANCE_OFFSET: 'Frame After Estimated Disappearance',
   AFTER_LAST_SEEN_OFFSET: 'Frame After Item Last Seen'
 };
@@ -46,6 +48,8 @@ const BASIS_DESCRIPTIONS = {
   DISAPPEARANCE_ESTIMATE:
     'Frame at the estimated disappearance point. It does not show what caused the disappearance.',
   PERSON_DETECTION: 'First frame in which this anonymous track was detected.',
+  BEFORE_DISAPPEARANCE:
+    'Anonymous track still present after the item was last seen and before the estimated disappearance. A one-frame detection is skipped when a longer track exists.',
   AFTER_DISAPPEARANCE_OFFSET:
     'Frame recorded shortly after the estimated disappearance. No anonymous track was detected at this point.',
   AFTER_LAST_SEEN_OFFSET:
@@ -85,6 +89,57 @@ function referenceFrom(analysis) {
     return 'DISAPPEARANCE';
   }
   return finite(analysis.itemLastSeenSeconds) === null ? null : 'LAST_SEEN';
+}
+
+/**
+ * The anonymous track to show before the disappearance.
+ * Prefer someone still being tracked after the item was last seen. A single
+ * sampled frame is skipped when a longer track exists, because that one
+ * frame is often a person far from the item. The timestamp is a detection
+ * Module 5 already stored.
+ */
+function personBeforeDisappearance(analysis) {
+  const disappearance = finite(analysis && analysis.disappearanceSeconds);
+  if (disappearance === null) {
+    return null;
+  }
+  const itemLast = finite(analysis.itemLastSeenSeconds);
+  const rows = (analysis.anonymousPersonTracking || [])
+    .map((row) => {
+      const first = finite(row.firstSeenSeconds);
+      const last = finite(row.lastSeenSeconds);
+      if (!row.trackingId || first === null || first >= disappearance) {
+        return null;
+      }
+      const at = last !== null && last < disappearance ? last : first;
+      return {
+        trackingId: row.trackingId,
+        timestampSeconds: at,
+        frames: Number(row.framesTracked) || 0,
+        confidence: Number(row.bestConfidence) || 0,
+        afterItem: itemLast !== null && at > itemLast
+      };
+    })
+    .filter(Boolean);
+
+  let pool = rows.filter((row) => row.afterItem);
+  if (pool.length === 0) {
+    pool = rows;
+  }
+  const stable = pool.filter((row) => row.frames >= 3);
+  if (stable.length > 0) {
+    pool = stable;
+  }
+  pool.sort((a, b) =>
+    b.frames - a.frames
+    || b.confidence - a.confidence
+    || b.timestampSeconds - a.timestampSeconds
+  );
+  const chosen = pool[0];
+  if (!chosen) {
+    return null;
+  }
+  return { trackingId: chosen.trackingId, timestampSeconds: chosen.timestampSeconds };
 }
 
 /** Anonymous tracks that were first detected at or after that reference. */
@@ -130,6 +185,16 @@ function evidenceTargets(analysis) {
       basis: 'DISAPPEARANCE_ESTIMATE',
       trackingId: null,
       timestampSeconds: disappearance
+    });
+  }
+
+  const personBefore = personBeforeDisappearance(analysis);
+  if (personBefore) {
+    targets.push({
+      evidenceType: 'PERSON_BEFORE_DISAPPEARANCE',
+      basis: 'BEFORE_DISAPPEARANCE',
+      trackingId: personBefore.trackingId,
+      timestampSeconds: personBefore.timestampSeconds
     });
   }
 
@@ -493,6 +558,7 @@ const service = {
   BASIS_DESCRIPTIONS,
   disappearanceReference,
   referenceFrom,
+  personBeforeDisappearance,
   postDisappearanceTracks,
   evidenceTargets,
   runFrameWorker,

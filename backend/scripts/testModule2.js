@@ -245,6 +245,27 @@ async function run() {
   assert(sameCommunity.status === 200, 'same community member can view the report');
   assert(sameCommunity.body.report.isOwner === false, 'community viewer is not the owner');
 
+  const communityList = await request.get('/api/reports/community').set('Cookie', gamma);
+  assert(communityList.status === 200, 'community member can list active reports');
+  assert(
+    communityList.body.reports.some((item) => item.id === lostId),
+    'community list includes a report from another member'
+  );
+  assert(
+    communityList.body.reports.every((item) => !item.reporter || !item.reporter.email),
+    'community list does not include reporter email'
+  );
+
+  const otherCommunityList = await request.get('/api/reports/community').set('Cookie', beta);
+  assert(
+    otherCommunityList.status === 200
+      && otherCommunityList.body.reports.every((item) => item.id !== lostId),
+    'other community cannot list the report'
+  );
+
+  const adminCommunityList = await request.get('/api/reports/community').set('Cookie', admin);
+  assert(adminCommunityList.status === 403, 'admin cannot use the member community report list');
+
   const badId = await request.get('/api/reports/not-a-valid-id').set('Cookie', alpha);
   assert(badId.status === 404, 'invalid item id is 404');
 

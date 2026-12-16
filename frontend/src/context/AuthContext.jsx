@@ -16,6 +16,10 @@ function isUnauthorized(error) {
   return status === 401 || status === 403;
 }
 
+function isRateLimited(error) {
+  return Boolean(error && error.response && error.response.status === 429);
+}
+
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -29,7 +33,7 @@ async function fetchCurrentUser() {
       if (isUnauthorized(error)) {
         return null;
       }
-      if (attempt === 5) {
+      if (isRateLimited(error) || attempt === 5) {
         throw error;
       }
       await wait(400 * (attempt + 1));
@@ -41,6 +45,8 @@ async function fetchCurrentUser() {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionError, setSessionError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -48,26 +54,23 @@ export function AuthProvider({ children }) {
     async function loadSession() {
       try {
         const nextUser = await fetchCurrentUser();
-        if (active) {
-          setUser(nextUser);
-          setLoading(false);
-        }
-      } catch {
         if (!active) return;
-        // Keep the previous session on a brief API outage (for example the
-        // backend restarting). Retry instead of sending the user to login.
-        await wait(1500);
-        if (active) {
-          loadSession();
-        }
+        setUser(nextUser);
+        setSessionError('');
+        setLoading(false);
+      } catch (error) {
+        if (!active) return;
+        setSessionError(getErrorMessage(error, 'Unable to reach TraceX. Please try again.'));
+        setLoading(false);
       }
     }
 
+    setLoading(true);
     loadSession();
     return () => {
       active = false;
     };
-  }, []);
+  }, [retryKey]);
 
   const value = useMemo(
     () => ({
@@ -178,6 +181,21 @@ export function AuthProvider({ children }) {
     }),
     [user, loading]
   );
+
+  if (loading) {
+    return <div className="page-loading">Loading...</div>;
+  }
+
+  if (sessionError) {
+    return (
+      <div className="page-loading">
+        <p>{sessionError}</p>
+        <button type="button" className="btn btn-primary" onClick={() => setRetryKey((value) => value + 1)}>
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
